@@ -164,10 +164,70 @@ final class SpotlightController {
     private func start() {
         guard overlays.isEmpty else { return }
         rebuildOverlays()
+        startMissionControlWatch()
         handleFrontmostAppChanged(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
     }
 
+    // MARK: - Mission Control
+
+    private var missionControlTimer: Timer?
+    private var missionControlActive = false
+
+    private func startMissionControlWatch() {
+        missionControlTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollMissionControl() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        missionControlTimer = timer
+    }
+
+    /// While Mission Control (three-finger swipe up / F3) is open the dim is
+    /// switched off; it comes back on its normal delay once a window is picked.
+    private func pollMissionControl() {
+        let active = Self.isMissionControlActive()
+        guard active != missionControlActive else { return }
+        missionControlActive = active
+        if active {
+            showTimer?.invalidate()
+            showTimer = nil
+            stripTimer?.invalidate()
+            stripTimer = nil
+            for overlay in overlays { overlay.hide(immediate: true) }
+            hideStrips(immediate: true)
+            isShown = false
+            shownExclusionFrames = []
+        } else if frontmostPID != nil {
+            handleFocusedWindowChanged()
+        } else {
+            interactionOccurred()
+        }
+    }
+
+    /// The Dock exposes an accessibility group (identifier "mc") only while
+    /// Mission Control is on screen.
+    private static func isMissionControlActive() -> Bool {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        else { return false }
+        let element = AXUIElementCreateApplication(dock.processIdentifier)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
+              let children = value as? [AXUIElement]
+        else { return false }
+        for child in children {
+            var ident: CFTypeRef?
+            if AXUIElementCopyAttributeValue(child, "AXIdentifier" as CFString, &ident) == .success,
+               (ident as? String) == "mc" {
+                return true
+            }
+        }
+        return false
+    }
+
     private func stop() {
+        missionControlTimer?.invalidate()
+        missionControlTimer = nil
+        missionControlActive = false
         showTimer?.invalidate()
         showTimer = nil
         stripTimer?.invalidate()
@@ -302,13 +362,14 @@ final class SpotlightController {
     /// the holes (and the top-bar strip) to the new target over the same short
     /// fade as an un-dim instead of leaving them stale or jumping.
     private func refreshShownDim() {
-        var frames = currentExclusionFrames()
-        guard !frames.isEmpty else { return }
-        frames += exceptionAppFrames()
-        for overlay in overlays {
-            overlay.updateHoles(excludedFrames: frames, screenFrame: overlay.frame, animated: true)
+        let union = currentExclusionFrames()
+        guard !union.isEmpty else { return }
+        let extra = exceptionAppFrames()
+        let perOverlay = exclusionFramesPerOverlay()
+        for (index, overlay) in overlays.enumerated() {
+            overlay.updateHoles(excludedFrames: perOverlay[index] + extra, screenFrame: overlay.frame, animated: true)
         }
-        shownExclusionFrames = frames
+        shownExclusionFrames = union + extra
         if config.dimBrowserChrome {
             let chrome = currentBrowserChromeFrames()
             let changed = chrome.count != stripFrames.count || zip(chrome, stripFrames).contains { $0 != $1 }
@@ -404,19 +465,20 @@ final class SpotlightController {
 
     private func showSpotlight() {
         showTimer = nil
-        guard config.enabled, permissionGranted else { return }
-        var frames = currentExclusionFrames()
+        guard config.enabled, permissionGranted, !missionControlActive else { return }
+        let union = currentExclusionFrames()
         // Nothing to protect (no focused window resolvable, or the
         // frontmost app has no visible windows) — showing a full-screen dim
         // with no hole at all would be actively unhelpful, so skip.
-        guard !frames.isEmpty else { return }
-        frames += exceptionAppFrames()
-        for overlay in overlays {
-            overlay.updateHoles(excludedFrames: frames, screenFrame: overlay.frame)
+        guard !union.isEmpty else { return }
+        let extra = exceptionAppFrames()
+        let perOverlay = exclusionFramesPerOverlay()
+        for (index, overlay) in overlays.enumerated() {
+            overlay.updateHoles(excludedFrames: perOverlay[index] + extra, screenFrame: overlay.frame)
             overlay.show()
         }
         isShown = true
-        shownExclusionFrames = frames
+        shownExclusionFrames = union + extra
     }
 
     // MARK: - Browser top-bar strips
@@ -427,7 +489,7 @@ final class SpotlightController {
 
     private func showBrowserStrips() {
         stripTimer = nil
-        guard config.enabled, permissionGranted, config.dimBrowserChrome else { return }
+        guard config.enabled, permissionGranted, config.dimBrowserChrome, !missionControlActive else { return }
         showStrips(currentBrowserChromeFrames())
     }
 
@@ -481,17 +543,42 @@ final class SpotlightController {
         case .single:
             return exclusionFrame(of: windowElement).map { [$0] } ?? []
         case .perMonitor:
-            // One exclusion target per screen, each computed from THAT
-            // screen's own last-recorded target rather than the global
-            // frontmost one — see `recordPerScreenTarget`.
-            var frames: [CGRect] = []
-            for screen in NSScreen.screens {
-                guard let id = Self.displayID(for: screen), let target = perScreenTargets[id],
-                      let frame = exclusionFrame(of: target.windowElement)
-                else { continue }
-                frames.append(frame)
+            return validScreenTargets().map { $0.frame }
+        }
+    }
+
+    /// One remembered target per connected screen, each only while its window
+    /// is still on that screen. A window that has since moved elsewhere, been
+    /// closed, or belongs to a disconnected display is dropped instead of
+    /// leaving a stale bright hole behind.
+    private func validScreenTargets() -> [(index: Int, target: PerScreenTarget, frame: CGRect)] {
+        var result: [(index: Int, target: PerScreenTarget, frame: CGRect)] = []
+        for (index, screen) in NSScreen.screens.enumerated() {
+            guard let id = Self.displayID(for: screen), let target = perScreenTargets[id],
+                  let frame = exclusionFrame(of: target.windowElement)
+            else { continue }
+            let overlap = screen.frame.intersection(frame)
+            guard !overlap.isNull, overlap.width > 60, overlap.height > 60 else { continue }
+            result.append((index, target, frame))
+        }
+        return result
+    }
+
+    /// The bright windows each overlay should leave open. `.single`: the one
+    /// focused window on every screen. `.perMonitor`: only that screen's own
+    /// target, so a window recorded for one display never punches a hole in
+    /// another display's dim.
+    private func exclusionFramesPerOverlay() -> [[CGRect]] {
+        switch config.exclusionMode {
+        case .single:
+            let frames = exclusionFrame(of: windowElement).map { [$0] } ?? []
+            return overlays.map { _ in frames }
+        case .perMonitor:
+            var result = overlays.map { _ in [CGRect]() }
+            for entry in validScreenTargets() where entry.index < result.count {
+                result[entry.index] = [entry.frame]
             }
-            return frames
+            return result
         }
     }
 
@@ -536,8 +623,8 @@ final class SpotlightController {
             return browserChromeFrames(pid: frontmostPID, windowElement: windowElement)
         case .perMonitor:
             var frames: [CGRect] = []
-            for target in perScreenTargets.values {
-                frames.append(contentsOf: browserChromeFrames(pid: target.pid, windowElement: target.windowElement))
+            for entry in validScreenTargets() {
+                frames.append(contentsOf: browserChromeFrames(pid: entry.target.pid, windowElement: entry.target.windowElement))
             }
             return frames
         }
