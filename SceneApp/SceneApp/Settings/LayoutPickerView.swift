@@ -17,29 +17,34 @@ struct LayoutPickerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("workspace.editor.layout").font(.headline)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    if let createNewLayout {
-                        newLayoutTile(action: createNewLayout)
-                    }
-                    ForEach(layoutStore.layouts) { layout in
-                        VStack(spacing: 4) {
-                            LayoutThumbnail(layout: layout, size: CGSize(width: 40, height: 26))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .stroke(
-                                            Color.accentColor,
-                                            lineWidth: layout.id == selectedID ? 2 : 0
-                                        )
-                                )
-                            Text(layout.name).font(.caption2)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture { selectedID = layout.id }
-                    }
+            // Wrapping grid instead of a horizontal scroller: a mouse wheel
+            // cannot scroll sideways, so layouts past the edge were unreachable.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 12, alignment: .top)],
+                      alignment: .leading, spacing: 10) {
+                if let createNewLayout {
+                    newLayoutTile(action: createNewLayout)
                 }
-                .padding(.vertical, 2)
+                ForEach(layoutStore.layouts) { layout in
+                    VStack(spacing: 4) {
+                        LayoutThumbnail(layout: layout, size: CGSize(width: 40, height: 26))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3)
+                                    .stroke(
+                                        Color.accentColor,
+                                        lineWidth: layout.id == selectedID ? 2 : 0
+                                    )
+                            )
+                        Text(layout.name)
+                            .font(.caption2)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectedID = layout.id }
+                }
             }
+            .padding(.vertical, 2)
             if !layoutStore.layouts.contains(where: { $0.id == selectedID }) {
                 Text("workspace.editor.layout.missing")
                     .font(.caption)
