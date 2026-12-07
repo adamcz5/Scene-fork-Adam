@@ -641,8 +641,46 @@ final class SpotlightController {
         case .single:
             return exclusionFrame(of: windowElement).map { [$0] } ?? []
         case .perMonitor:
-            return validScreenTargets().map { $0.frame }
+            return perMonitorFrames().values.sorted { $0.minX < $1.minX }
         }
+    }
+
+    /// Per screen index, the bright frame: the whole screen when a full-screen
+    /// window (own Space / video) covers it, otherwise that screen's target.
+    private func perMonitorFrames() -> [Int: CGRect] {
+        var result: [Int: CGRect] = [:]
+        for entry in validScreenTargets() { result[entry.index] = entry.frame }
+        for index in fullScreenCoveredScreens() { result[index] = NSScreen.screens[index].frame }
+        return result
+    }
+
+    /// Screens whose topmost normal window (not ours) covers the whole display,
+    /// i.e. macOS full screen or a full-screen video. Nothing may be dimmed
+    /// over those, whatever stale target was remembered for the screen.
+    private func fullScreenCoveredScreens() -> Set<Int> {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        var covered = Set<Int>()
+        var decided = Set<Int>()
+        for info in list {  // front to back
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner != ownPID,
+                  let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  cg.width > 40, cg.height > 40
+            else { continue }
+            let frame = DisplayCoordinates.axToNS(cg)
+            for (index, screen) in NSScreen.screens.enumerated() where !decided.contains(index) {
+                let overlap = screen.frame.intersection(frame)
+                guard !overlap.isNull, overlap.width > 60, overlap.height > 60 else { continue }
+                decided.insert(index)  // the topmost window on this screen decides
+                if frame.width >= screen.frame.width - 2, frame.height >= screen.frame.height - 2 {
+                    covered.insert(index)
+                }
+            }
+        }
+        return covered
     }
 
     /// One remembered target per connected screen, each only while its window
@@ -673,8 +711,8 @@ final class SpotlightController {
             return overlays.map { _ in frames }
         case .perMonitor:
             var result = overlays.map { _ in [CGRect]() }
-            for entry in validScreenTargets() where entry.index < result.count {
-                result[entry.index] = [entry.frame]
+            for (index, frame) in perMonitorFrames() where index < result.count {
+                result[index] = [frame]
             }
             return result
         }
