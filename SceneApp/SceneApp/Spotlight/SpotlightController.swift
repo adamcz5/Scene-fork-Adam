@@ -168,6 +168,100 @@ final class SpotlightController {
         handleFrontmostAppChanged(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
     }
 
+    // MARK: - Hover over a dimmed browser's tabs
+
+    /// How long the pointer has to rest on a tab bar before it clears, so just
+    /// passing over it on the way between windows does nothing.
+    private static let hoverDwell: TimeInterval = 0.4
+
+    private var tabRevealTimer: Timer?
+    private var revealFrames: [CGRect] = []
+    private var revealCandidateID: Int?
+    private var revealSince: Date?
+
+    private func startTabReveal() {
+        guard tabRevealTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tabRevealTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tabRevealTimer = timer
+    }
+
+    private func stopTabReveal() {
+        tabRevealTimer?.invalidate()
+        tabRevealTimer = nil
+        revealFrames = []
+        revealCandidateID = nil
+        revealSince = nil
+    }
+
+    /// A browser's tab bar sitting under the pointer, even in a window that is
+    /// not the active one (e.g. on the other monitor), is cleared once the
+    /// pointer has rested on it for `hoverDwell` — no click needed.
+    private func tabRevealTick() {
+        guard isShown, config.enabled, !missionControlActive else {
+            if !revealFrames.isEmpty { revealFrames = []; reapplyHoles() }
+            revealCandidateID = nil
+            revealSince = nil
+            return
+        }
+        let candidate = browserTabBarUnderPointer()
+        guard let candidate else {
+            revealCandidateID = nil
+            revealSince = nil
+            if !revealFrames.isEmpty { revealFrames = []; reapplyHoles() }
+            return
+        }
+        if revealCandidateID != candidate.id {
+            revealCandidateID = candidate.id
+            revealSince = Date()
+            return
+        }
+        guard let since = revealSince, Date().timeIntervalSince(since) >= Self.hoverDwell else { return }
+        if revealFrames != [candidate.rect] {
+            revealFrames = [candidate.rect]
+            reapplyHoles()
+        }
+    }
+
+    private func browserTabBarUnderPointer() -> (id: Int, rect: CGRect)? {
+        let mouseNS = NSEvent.mouseLocation
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        for info in list {  // front to back
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner != ownPID,
+                  let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  cg.width > 40, cg.height > 40
+            else { continue }
+            let frame = DisplayCoordinates.axToNS(cg)
+            guard frame.contains(mouseNS) else { continue }
+            // Topmost window under the pointer decides.
+            guard let bundleID = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier,
+                  BrowserChromeDetector.isCandidate(bundleID: bundleID)
+            else { return nil }
+            let height = min(max(CGFloat(config.browserChromeHeight), 88), frame.height)
+            let bar = CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+            guard bar.contains(mouseNS) else { return nil }
+            let number = info[kCGWindowNumber as String] as? Int ?? 0
+            return (number, bar)
+        }
+        return nil
+    }
+
+    /// Re-applies the current holes (animated), including any revealed tab bar.
+    private func reapplyHoles() {
+        guard isShown else { return }
+        let extra = exceptionAppFrames() + revealFrames
+        let perOverlay = exclusionFramesPerOverlay()
+        for (index, overlay) in overlays.enumerated() {
+            overlay.updateHoles(excludedFrames: perOverlay[index] + extra, screenFrame: overlay.frame, animated: true)
+        }
+    }
+
     // MARK: - Mission Control
 
     private var missionControlTimer: Timer?
@@ -197,6 +291,7 @@ final class SpotlightController {
             hideStrips(immediate: true)
             isShown = false
             shownExclusionFrames = []
+            stopTabReveal()
         } else if frontmostPID != nil {
             handleFocusedWindowChanged()
         } else {
@@ -228,6 +323,7 @@ final class SpotlightController {
         missionControlTimer?.invalidate()
         missionControlTimer = nil
         missionControlActive = false
+        stopTabReveal()
         showTimer?.invalidate()
         showTimer = nil
         stripTimer?.invalidate()
@@ -364,7 +460,7 @@ final class SpotlightController {
     private func refreshShownDim() {
         let union = currentExclusionFrames()
         guard !union.isEmpty else { return }
-        let extra = exceptionAppFrames()
+        let extra = exceptionAppFrames() + revealFrames
         let perOverlay = exclusionFramesPerOverlay()
         for (index, overlay) in overlays.enumerated() {
             overlay.updateHoles(excludedFrames: perOverlay[index] + extra, screenFrame: overlay.frame, animated: true)
@@ -450,6 +546,7 @@ final class SpotlightController {
             isShown = false
             shownExclusionFrames = []
         }
+        stopTabReveal()
         guard config.enabled, permissionGranted else { return }
         // The top bar runs on its own delay (and its own fade speed), fully
         // independent of the apps/background dim.
@@ -478,6 +575,7 @@ final class SpotlightController {
             overlay.show()
         }
         isShown = true
+        startTabReveal()
         shownExclusionFrames = union + extra
     }
 
@@ -486,6 +584,7 @@ final class SpotlightController {
     /// The top bar has its own delay, so it can come in before or after the
     /// main dim; it only needs Dim on and a recognized browser in front.
     private var stripPollTick = 0
+    private var stripHoverSince: [Date?] = []
 
     private func showBrowserStrips() {
         stripTimer = nil
@@ -497,6 +596,7 @@ final class SpotlightController {
         hideStrips(immediate: true)
         guard !frames.isEmpty else { return }
         stripFrames = frames
+        stripHoverSince = Array(repeating: nil, count: frames.count)
         stripPanels = frames.map { frame in
             let panel = SpotlightStripPanel(frame: frame, feather: 0)
             panel.apply(config: config)
@@ -533,8 +633,19 @@ final class SpotlightController {
             return
         }
         let mouse = NSEvent.mouseLocation
-        for (panel, frame) in zip(stripPanels, stripFrames) {
-            panel.setHovered(frame.contains(mouse))
+        let now = Date()
+        for (index, (panel, frame)) in zip(stripPanels, stripFrames).enumerated() {
+            guard index < stripHoverSince.count else { break }
+            if frame.contains(mouse) {
+                // Clear only after the pointer has rested here for a moment,
+                // so merely crossing the bar between windows does nothing.
+                let since = stripHoverSince[index] ?? now
+                stripHoverSince[index] = since
+                if now.timeIntervalSince(since) >= Self.hoverDwell { panel.setHovered(true) }
+            } else {
+                stripHoverSince[index] = nil
+                panel.setHovered(false)
+            }
         }
     }
 
