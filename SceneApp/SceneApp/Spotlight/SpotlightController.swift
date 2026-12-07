@@ -584,7 +584,6 @@ final class SpotlightController {
     /// The top bar has its own delay, so it can come in before or after the
     /// main dim; it only needs Dim on and a recognized browser in front.
     private var stripPollTick = 0
-    private var stripHoverSince: [Date?] = []
 
     private func showBrowserStrips() {
         stripTimer = nil
@@ -596,7 +595,6 @@ final class SpotlightController {
         hideStrips(immediate: true)
         guard !frames.isEmpty else { return }
         stripFrames = frames
-        stripHoverSince = Array(repeating: nil, count: frames.count)
         stripPanels = frames.map { frame in
             let panel = SpotlightStripPanel(frame: frame, feather: 0)
             panel.apply(config: config)
@@ -633,19 +631,10 @@ final class SpotlightController {
             return
         }
         let mouse = NSEvent.mouseLocation
-        let now = Date()
-        for (index, (panel, frame)) in zip(stripPanels, stripFrames).enumerated() {
-            guard index < stripHoverSince.count else { break }
-            if frame.contains(mouse) {
-                // Clear only after the pointer has rested here for a moment,
-                // so merely crossing the bar between windows does nothing.
-                let since = stripHoverSince[index] ?? now
-                stripHoverSince[index] = since
-                if now.timeIntervalSince(since) >= Self.hoverDwell { panel.setHovered(true) }
-            } else {
-                stripHoverSince[index] = nil
-                panel.setHovered(false)
-            }
+        for (panel, frame) in zip(stripPanels, stripFrames) {
+            panel.setHovered(frame.contains(mouse))
+        }
+    }
         }
     }
 
