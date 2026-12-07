@@ -635,8 +635,6 @@ final class SpotlightController {
             panel.setHovered(frame.contains(mouse))
         }
     }
-        }
-    }
 
     private func currentExclusionFrames() -> [CGRect] {
         switch config.exclusionMode {
