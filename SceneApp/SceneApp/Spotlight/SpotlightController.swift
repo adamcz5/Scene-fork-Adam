@@ -612,6 +612,7 @@ final class SpotlightController {
     }
 
     private func hideStrips(immediate: Bool = false) {
+        popupCoveredStrips = []
         hoverTimer?.invalidate()
         hoverTimer = nil
         for panel in stripPanels { panel.hide(immediate: immediate) }
@@ -629,10 +630,44 @@ final class SpotlightController {
             hideStrips(immediate: true)
             return
         }
+        if stripPollTick % 3 == 0 { popupCoveredStrips = stripsWithPopupOver() }
         let mouse = NSEvent.mouseLocation
-        for (panel, frame) in zip(stripPanels, stripFrames) {
-            panel.setHovered(frame.contains(mouse))
+        for (index, (panel, frame)) in zip(stripPanels, stripFrames).enumerated() {
+            panel.setHovered(frame.contains(mouse) || popupCoveredStrips.contains(index))
         }
+    }
+
+    private var popupCoveredStrips = Set<Int>()
+
+    /// Indexes of strips with a browser popup (bookmark bubble, login or
+    /// confirmation dialog, permission prompt, menu) open over them: those
+    /// are separate small windows of the same app, and the floating strip
+    /// would be drawn on top of them, so the strip clears while one is open.
+    private func stripsWithPopupOver() -> Set<Int> {
+        guard !stripFrames.isEmpty,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        var pids = Set(validScreenTargets().map { $0.target.pid })
+        if let frontmostPID { pids.insert(frontmostPID) }
+        var result = Set<Int>()
+        for info in list {
+            guard let owner = info[kCGWindowOwnerPID as String] as? pid_t, pids.contains(owner),
+                  let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  cg.width > 20, cg.height > 20
+            else { continue }
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            let frame = DisplayCoordinates.axToNS(cg)
+            for (index, strip) in stripFrames.enumerated() where !result.contains(index) {
+                let overlap = frame.intersection(strip)
+                guard !overlap.isNull, overlap.width > 4, overlap.height > 4 else { continue }
+                // A normal-layer window as wide as the strip is a browser
+                // window itself, not a popup.
+                if layer == 0 && frame.width >= strip.width * 0.8 { continue }
+                result.insert(index)
+            }
+        }
+        return result
     }
 
     /// True when any shown strip sits on a screen covered by a full-screen
