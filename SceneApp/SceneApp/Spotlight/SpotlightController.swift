@@ -171,6 +171,7 @@ final class SpotlightController {
         guard overlays.isEmpty else { return }
         rebuildOverlays()
         startMissionControlWatch()
+        startTopWindowWatch()
         handleFrontmostAppChanged(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
     }
 
@@ -326,6 +327,7 @@ final class SpotlightController {
     }
 
     private func stop() {
+        stopTopWindowWatch()
         missionControlTimer?.invalidate()
         missionControlTimer = nil
         missionControlActive = false
@@ -367,6 +369,7 @@ final class SpotlightController {
         teardownAppObserver()
         teardownWindowObserver()
         frontmostPID = pid
+        log.notice("frontmost app changed pid=\(pid ?? 0, privacy: .public)")
         guard isActive, let pid else {
             interactionOccurred()
             return
@@ -424,14 +427,16 @@ final class SpotlightController {
             return
         }
 
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
-              let focused = focusedRef
-        else {
+        guard let element = resolveWindow(of: appElement) else {
+            log.notice("no window resolved for pid=\(pid, privacy: .public)")
             interactionOccurred()
             return
         }
-        let element = focused as! AXUIElement
+        if let f = AXWindowLookup.axFrame(of: element) {
+            log.notice("window resolved pid=\(pid, privacy: .public) frame=\(NSStringFromRect(DisplayCoordinates.axToNS(f)), privacy: .public)")
+        } else {
+            log.notice("window resolved pid=\(pid, privacy: .public) but frame unreadable")
+        }
         windowElement = element
         recordPerScreenTarget(pid: pid, windowElement: element)
 
@@ -458,6 +463,77 @@ final class SpotlightController {
             return
         }
         interactionOccurred()
+    }
+
+    /// The app's window to keep bright. Electron apps (Slack, Claude desktop)
+    /// often fail the plain "focused window" query until their accessibility
+    /// tree is switched on: try it, then ask the app to build its tree and
+    /// retry, then fall back to its main / first window.
+    private func resolveWindow(of app: AXUIElement) -> AXUIElement? {
+        func attribute(_ name: String) -> AXUIElement? {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, name as CFString, &ref) == .success, let ref,
+                  CFGetTypeID(ref) == AXUIElementGetTypeID()
+            else { return nil }
+            return (ref as! AXUIElement)
+        }
+        if let w = attribute(kAXFocusedWindowAttribute as String) { return w }
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if let w = attribute(kAXFocusedWindowAttribute as String) { return w }
+        if let w = attribute(kAXMainWindowAttribute as String) { return w }
+        var ref: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &ref) == .success,
+           let windows = ref as? [AXUIElement], let first = windows.first {
+            return first
+        }
+        return nil
+    }
+
+    // MARK: - Topmost-window resync
+
+    /// The app macOS calls "frontmost" can lag behind or differ from the window
+    /// that is really on top (some apps never post an activation for it), which
+    /// left the previous app's window as the bright one. Every 0.3 s compare the
+    /// topmost normal window's app with the tracked one and re-resolve once
+    /// per change.
+    private var topWindowTimer: Timer?
+    private var lastTopPID: pid_t?
+
+    private func startTopWindowWatch() {
+        guard topWindowTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.topWindowTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        topWindowTimer = timer
+    }
+
+    private func stopTopWindowWatch() {
+        topWindowTimer?.invalidate()
+        topWindowTimer = nil
+        lastTopPID = nil
+    }
+
+    private func topWindowTick() {
+        guard isActive, !missionControlActive,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        for info in list {  // front to back
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner != ownPID,
+                  let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  cg.width > 100, cg.height > 100
+            else { continue }
+            let previous = lastTopPID
+            lastTopPID = owner
+            if owner != previous, owner != frontmostPID {
+                log.notice("topmost window belongs to pid=\(owner, privacy: .public) but tracked pid=\(self.frontmostPID ?? 0, privacy: .public); re-resolving")
+                handleFrontmostAppChanged(pid: owner)
+            }
+            return
+        }
     }
 
     /// Focus moved to a window that is already bright: keep the dim, but glide
