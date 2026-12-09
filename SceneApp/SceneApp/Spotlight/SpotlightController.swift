@@ -428,10 +428,19 @@ final class SpotlightController {
         }
 
         guard let element = resolveWindow(of: appElement) else {
-            log.notice("no window resolved for pid=\(pid, privacy: .public)")
+            // Accessibility refuses this app entirely (Slack): track it by its
+            // window-list frame instead, so it still becomes the bright window.
+            if let frame = Self.topWindowFrame(ofPID: pid) {
+                log.notice("no AX window for pid=\(pid, privacy: .public); using window-list frame=\(NSStringFromRect(frame), privacy: .public)")
+                fallbackFrame = frame
+                recordPerScreenTarget(pid: pid, windowElement: nil)
+            } else {
+                log.notice("no window resolved for pid=\(pid, privacy: .public)")
+            }
             interactionOccurred()
             return
         }
+        fallbackFrame = nil
         if let f = AXWindowLookup.axFrame(of: element) {
             log.notice("window resolved pid=\(pid, privacy: .public) frame=\(NSStringFromRect(DisplayCoordinates.axToNS(f)), privacy: .public)")
         } else {
@@ -497,6 +506,9 @@ final class SpotlightController {
     /// topmost normal window's app with the tracked one and re-resolve once
     /// per change.
     private var topWindowTimer: Timer?
+    /// Window-list frame of the tracked app when it has no usable AX window
+    /// (nothing observes its moves, so the tick below does).
+    private var fallbackFrame: CGRect?
     private var lastTopPID: pid_t?
 
     private func startTopWindowWatch() {
@@ -515,6 +527,12 @@ final class SpotlightController {
     }
 
     private func topWindowTick() {
+        if windowElement == nil, let tracked = fallbackFrame, let pid = frontmostPID,
+           let now = Self.topWindowFrame(ofPID: pid), now != tracked {
+            fallbackFrame = now
+            recordPerScreenTarget(pid: pid, windowElement: nil)
+            interactionOccurred()
+        }
         guard isActive, !missionControlActive,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return }
@@ -526,6 +544,7 @@ final class SpotlightController {
                   let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
                   cg.width > 100, cg.height > 100
             else { continue }
+            guard NSRunningApplication(processIdentifier: owner)?.activationPolicy == .regular else { continue }
             let previous = lastTopPID
             lastTopPID = owner
             if owner != previous, owner != frontmostPID {
@@ -770,7 +789,7 @@ final class SpotlightController {
     private func currentExclusionFrames() -> [CGRect] {
         switch config.exclusionMode {
         case .single:
-            return exclusionFrame(of: windowElement).map { [$0] } ?? []
+            return exclusionFrame(pid: frontmostPID, element: windowElement).map { [$0] } ?? []
         case .perMonitor:
             return perMonitorFrames().values.sorted { $0.minX < $1.minX }
         }
@@ -822,7 +841,7 @@ final class SpotlightController {
         var result: [(index: Int, target: PerScreenTarget, frame: CGRect)] = []
         for (index, screen) in NSScreen.screens.enumerated() {
             guard let id = Self.displayID(for: screen), let target = perScreenTargets[id],
-                  let frame = exclusionFrame(of: target.windowElement)
+                  let frame = exclusionFrame(pid: target.pid, element: target.windowElement)
             else { continue }
             let overlap = screen.frame.intersection(frame)
             guard !overlap.isNull, overlap.width > 60, overlap.height > 60 else { continue }
@@ -838,7 +857,7 @@ final class SpotlightController {
     private func exclusionFramesPerOverlay() -> [[CGRect]] {
         switch config.exclusionMode {
         case .single:
-            let frames = exclusionFrame(of: windowElement).map { [$0] } ?? []
+            let frames = exclusionFrame(pid: frontmostPID, element: windowElement).map { [$0] } ?? []
             return overlays.map { _ in frames }
         case .perMonitor:
             var result = overlays.map { _ in [CGRect]() }
@@ -887,9 +906,31 @@ final class SpotlightController {
         return result
     }
 
-    private func exclusionFrame(of windowElement: AXUIElement?) -> CGRect? {
-        guard let windowElement, let axFrame = AXWindowLookup.axFrame(of: windowElement) else { return nil }
-        return DisplayCoordinates.axToNS(axFrame)
+    /// The bright frame of an app's window: from its accessibility element when
+    /// that works, otherwise (apps like Slack answer every accessibility query
+    /// with "API disabled") from the window list — the app's topmost normal
+    /// window — so it can still be kept bright.
+    private func exclusionFrame(pid: pid_t?, element: AXUIElement?) -> CGRect? {
+        if let element, let axFrame = AXWindowLookup.axFrame(of: element) {
+            return DisplayCoordinates.axToNS(axFrame)
+        }
+        guard let pid else { return nil }
+        return Self.topWindowFrame(ofPID: pid)
+    }
+
+    private static func topWindowFrame(ofPID pid: pid_t) -> CGRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        for info in list {  // front to back
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                  let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  cg.width > 100, cg.height > 100
+            else { continue }
+            return DisplayCoordinates.axToNS(cg)
+        }
+        return nil
     }
 
     /// EXPERIMENTAL (see `BrowserChromeDetector`) — the sub-rects to re-darken
@@ -976,9 +1017,8 @@ final class SpotlightController {
     /// Remembers which screen a just-focused window landed on, so
     /// `.perMonitor` mode can later ask "what was last active on screen X"
     /// independently of whatever's frontmost system-wide right now.
-    private func recordPerScreenTarget(pid: pid_t, windowElement: AXUIElement) {
-        guard let axFrame = AXWindowLookup.axFrame(of: windowElement) else { return }
-        let nsFrame = DisplayCoordinates.axToNS(axFrame)
+    private func recordPerScreenTarget(pid: pid_t, windowElement: AXUIElement?) {
+        guard let nsFrame = exclusionFrame(pid: pid, element: windowElement) else { return }
         // A window can straddle two displays; it is then the visible window of
         // every display it meaningfully covers, not just the first one found.
         // Otherwise the other display keeps a stale target (e.g. Slack stays
