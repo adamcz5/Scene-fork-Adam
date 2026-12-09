@@ -769,6 +769,18 @@ final class SpotlightController {
             for (index, frame) in perMonitorFrames() where index < result.count {
                 result[index] = [frame]
             }
+            // A target window that only pokes a little into a neighbouring
+            // screen (e.g. Slack hanging over the edge) must stay bright
+            // there too, not leave a dimmed sliver.
+            let screens = NSScreen.screens
+            for entry in validScreenTargets() {
+                for index in result.indices where index != entry.index && index < screens.count {
+                    let overlap = screens[index].frame.intersection(entry.frame)
+                    if !overlap.isNull, overlap.width > 10, overlap.height > 10 {
+                        result[index].append(entry.frame)
+                    }
+                }
+            }
             return result
         }
     }
