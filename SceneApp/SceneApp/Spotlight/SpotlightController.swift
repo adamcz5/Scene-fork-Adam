@@ -94,8 +94,10 @@ final class SpotlightController {
     /// `Coordinator` — called directly from `AppDelegate` on launch and on
     /// every `SettingsStore` change.
     func configure(_ newConfig: SpotlightConfig) {
-        let shouldRun = newConfig.enabled && permissionGranted
-        let wasRunning = config.enabled && permissionGranted
+        // Dim and Tab-bar dimming are independent switches: the controller runs
+        // (tracking focus, driving whichever parts are on) if EITHER is on.
+        let shouldRun = (newConfig.enabled || newConfig.dimBrowserChrome) && permissionGranted
+        let wasRunning = isActive
         let oldConfig = config
         config = newConfig
         // Darkness / blur / softness changes glide from the current look to the
@@ -122,6 +124,7 @@ final class SpotlightController {
         } else if !shouldRun, wasRunning {
             stop()
         } else if shouldRun {
+            if oldConfig.enabled != newConfig.enabled { rebuildOverlays() }
             // Already running, something about the config changed — treat
             // as an interaction so the new config takes effect on the next
             // idle period rather than mid-display with stale settings.
@@ -152,7 +155,7 @@ final class SpotlightController {
     func setPermissionGranted(_ granted: Bool) {
         guard granted != permissionGranted else { return }
         permissionGranted = granted
-        if config.enabled, granted {
+        if isActive, granted {
             start()
         } else if !granted {
             stop()
@@ -160,6 +163,9 @@ final class SpotlightController {
     }
 
     // MARK: - Lifecycle
+
+    /// Running at all: Dim and/or the tab-bar dimming is on, with permission.
+    private var isActive: Bool { (config.enabled || config.dimBrowserChrome) && permissionGranted }
 
     private func start() {
         guard overlays.isEmpty else { return }
@@ -361,7 +367,7 @@ final class SpotlightController {
         teardownAppObserver()
         teardownWindowObserver()
         frontmostPID = pid
-        guard config.enabled, permissionGranted, let pid else {
+        guard isActive, let pid else {
             interactionOccurred()
             return
         }
@@ -413,7 +419,7 @@ final class SpotlightController {
     /// takes the normal dissolve + re-arm path.
     private func handleFocusedWindowChanged() {
         teardownWindowObserver()
-        guard config.enabled, permissionGranted, let appElement, let pid = frontmostPID else {
+        guard isActive, let appElement, let pid = frontmostPID else {
             interactionOccurred()
             return
         }
@@ -547,7 +553,7 @@ final class SpotlightController {
             shownExclusionFrames = []
         }
         stopTabReveal()
-        guard config.enabled, permissionGranted else { return }
+        guard isActive else { return }
         // The top bar runs on its own delay (and its own fade speed), fully
         // independent of the apps/background dim.
         if config.dimBrowserChrome {
@@ -555,8 +561,10 @@ final class SpotlightController {
                 Task { @MainActor in self?.showBrowserStrips() }
             }
         }
-        showTimer = Timer.scheduledTimer(withTimeInterval: config.idleDelaySeconds, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.showSpotlight() }
+        if config.enabled {
+            showTimer = Timer.scheduledTimer(withTimeInterval: config.idleDelaySeconds, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.showSpotlight() }
+            }
         }
     }
 
@@ -587,7 +595,7 @@ final class SpotlightController {
 
     private func showBrowserStrips() {
         stripTimer = nil
-        guard config.enabled, permissionGranted, config.dimBrowserChrome, !missionControlActive else { return }
+        guard permissionGranted, config.dimBrowserChrome, !missionControlActive else { return }
         showStrips(currentBrowserChromeFrames())
     }
 
