@@ -309,6 +309,7 @@ final class SpotlightController {
     /// The Dock exposes an accessibility group (identifier "mc") only while
     /// Mission Control is on screen.
     private static func isMissionControlActive() -> Bool {
+        if dockCoversScreen() { return true }
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
         else { return false }
         let element = AXUIElementCreateApplication(dock.processIdentifier)
@@ -320,6 +321,24 @@ final class SpotlightController {
             var ident: CFTypeRef?
             if AXUIElementCopyAttributeValue(child, "AXIdentifier" as CFString, &ident) == .success,
                (ident as? String) == "mc" {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Measured on a real Mac: while Mission Control is open the Dock owns an
+    /// on-screen window the size of a whole display; normally it owns none, or
+    /// only the thin Dock bar. Cheap, and needs no accessibility.
+    private static func dockCoversScreen() -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        for info in list where (info[kCGWindowOwnerName as String] as? String) == "Dock" {
+            guard let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary)
+            else { continue }
+            for screen in NSScreen.screens
+            where cg.width >= screen.frame.width * 0.9 && cg.height >= screen.frame.height * 0.9 {
                 return true
             }
         }
