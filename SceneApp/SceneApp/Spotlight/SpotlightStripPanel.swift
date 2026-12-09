@@ -87,7 +87,7 @@ final class SpotlightStripPanel: NSPanel {
         hasShadow = false
         ignoresMouseEvents = true
         isMovableByWindowBackground = false
-        collectionBehavior = [.transient, .ignoresCycle]
+        collectionBehavior = [.stationary, .ignoresCycle]
         alphaValue = 0
 
         tintView.wantsLayer = true
