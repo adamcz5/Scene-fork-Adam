@@ -879,11 +879,16 @@ final class SpotlightController {
         switch config.exclusionMode {
         case .single:
             let frames = exclusionFrame(pid: frontmostPID, element: windowElement).map { [$0] } ?? []
-            // A screen with a full-screen window is never dimmed, whichever
-            // window is focused and wherever the bright window is.
+            // The screen the focused full-screen window is on is never dimmed.
+            // A full-screen window on another screen that is NOT focused is
+            // dimmed like any other unfocused window.
             let covered = fullScreenCoveredScreens()
+            let focused = frames.first
             return overlays.enumerated().map { index, _ in
-                index < NSScreen.screens.count && covered.contains(index) ? [NSScreen.screens[index].frame] : frames
+                guard index < NSScreen.screens.count, covered.contains(index), let focused else { return frames }
+                let overlap = NSScreen.screens[index].frame.intersection(focused)
+                let focusedHere = !overlap.isNull && overlap.width > 60 && overlap.height > 60
+                return focusedHere ? [NSScreen.screens[index].frame] : frames
             }
         case .perMonitor:
             var result = overlays.map { _ in [CGRect]() }
@@ -1031,6 +1036,9 @@ final class SpotlightController {
                 && abs(frame.minX - target.minX) <= 2 && abs(frame.minY - target.minY) <= 2
                 && abs(frame.width - target.width) <= 2 && abs(frame.height - target.height) <= 2
             if isTarget { return false }  // reached the target: nothing in front covers it
+            // In macOS full screen the browser's own tab strip + toolbar is a
+            // separate full-width window in front of the main one: not a cover.
+            if owner == pid, frame.width >= target.width - 4, frame.height <= strip.height + 60 { continue }
             let overlap = frame.intersection(strip)
             if !overlap.isNull, overlap.width > 4, overlap.height > 4 { return true }
         }
