@@ -70,6 +70,7 @@ final class SpotlightOverlayWindow: NSPanel {
         // `.stationary` keeps Mission Control / Exposé from treating this as
         // a real window tile; scoped to the space it was created on.
         collectionBehavior = [.stationary, .ignoresCycle]
+        animationBehavior = .none
         alphaValue = 0
 
         self.contentView = container
