@@ -748,7 +748,7 @@ final class SpotlightController {
         // Full screen can be entered without any focus change (video
         // fullscreen), so re-check about twice a second.
         stripPollTick += 1
-        if stripPollTick % 10 == 0, stripsOnFullScreenScreen() {
+        if stripPollTick % 4 == 0, stripsOnFullScreenScreen() {
             hideStrips(immediate: true)
             return
         }
@@ -830,8 +830,7 @@ final class SpotlightController {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return [] }
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        var covered = Set<Int>()
-        var decided = Set<Int>()
+        var windows: [(owner: pid_t, frame: CGRect)] = []
         for info in list {  // front to back
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   let owner = info[kCGWindowOwnerPID as String] as? pid_t, owner != ownPID,
@@ -839,14 +838,23 @@ final class SpotlightController {
                   let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
                   cg.width > 40, cg.height > 40
             else { continue }
-            let frame = DisplayCoordinates.axToNS(cg)
-            for (index, screen) in NSScreen.screens.enumerated() where !decided.contains(index) {
-                let overlap = screen.frame.intersection(frame)
-                guard !overlap.isNull, overlap.width > 60, overlap.height > 60 else { continue }
-                decided.insert(index)  // the topmost window on this screen decides
-                if frame.width >= screen.frame.width - 2, frame.height >= screen.frame.height - 2 {
-                    covered.insert(index)
-                }
+            windows.append((owner, DisplayCoordinates.axToNS(cg)))
+        }
+        func covers(_ frame: CGRect, _ screen: NSScreen) -> Bool {
+            frame.width >= screen.frame.width - 2 && frame.height >= screen.frame.height - 2
+        }
+        var covered = Set<Int>()
+        for (index, screen) in NSScreen.screens.enumerated() {
+            // The topmost window on the screen decides which app is in front of
+            // it. That app is "full screen" here if ANY of its windows covers the
+            // display: in a full-screen browser the toolbar that slides in is a
+            // separate small window on top of the full-screen one.
+            guard let top = windows.first(where: { w in
+                let overlap = screen.frame.intersection(w.frame)
+                return !overlap.isNull && overlap.width > 60 && overlap.height > 60
+            }) else { continue }
+            if windows.contains(where: { $0.owner == top.owner && covers($0.frame, screen) }) {
+                covered.insert(index)
             }
         }
         return covered
