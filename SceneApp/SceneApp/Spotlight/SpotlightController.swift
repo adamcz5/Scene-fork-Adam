@@ -759,10 +759,6 @@ final class SpotlightController {
         // Full screen can be entered without any focus change (video
         // fullscreen), so re-check about twice a second.
         stripPollTick += 1
-        if stripPollTick % 4 == 0, stripsOnFullScreenScreen() {
-            hideStrips(immediate: true)
-            return
-        }
         if stripPollTick % 3 == 0 { popupCoveredStrips = stripsWithPopupOver() }
         let mouse = NSEvent.mouseLocation
         for (index, (panel, frame)) in zip(stripPanels, stripFrames).enumerated() {
@@ -801,19 +797,6 @@ final class SpotlightController {
             }
         }
         return result
-    }
-
-    /// True when any shown strip sits on a screen covered by a full-screen
-    /// window (the browser's toolbar slides in there, so the strip would dim it).
-    private func stripsOnFullScreenScreen() -> Bool {
-        let covered = fullScreenCoveredScreens()
-        if !covered.isEmpty {
-            for frame in stripFrames {
-                for index in covered where NSScreen.screens[index].frame.intersects(frame) { return true }
-            }
-        }
-        if let windowElement, config.exclusionMode == .single, isFullScreen(windowElement) { return true }
-        return false
     }
 
     private func currentExclusionFrames() -> [CGRect] {
@@ -1013,11 +996,6 @@ final class SpotlightController {
         guard let pid, let windowElement,
               let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
         else { return [] }
-        if isFullScreen(windowElement) { return [] }
-        if let axFrame = AXWindowLookup.axFrame(of: windowElement) {
-            let nsFrame = DisplayCoordinates.axToNS(axFrame)
-            for index in fullScreenCoveredScreens() where NSScreen.screens[index].frame.intersects(nsFrame) { return [] }
-        }
         // Idempotent; covers the case where the setting was switched on while
         // this browser was already frontmost.
         if BrowserChromeDetector.isCandidate(bundleID: bundleID) { BrowserChromeDetector.prepare(pid: pid) }
