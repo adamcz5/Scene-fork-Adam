@@ -545,7 +545,18 @@ final class SpotlightController {
         lastTopPID = nil
     }
 
+    private var lastCoveredScreens = Set<Int>()
+
     private func topWindowTick() {
+        if isShown {
+            // Full screen entered/left (or its toolbar slid in) while the dim is
+            // already up: re-cut the holes so a full-screen screen is never dimmed.
+            let covered = fullScreenCoveredScreens()
+            if covered != lastCoveredScreens {
+                lastCoveredScreens = covered
+                refreshShownDim()
+            }
+        }
         if windowElement == nil, let tracked = fallbackFrame, let pid = frontmostPID,
            let now = Self.topWindowFrame(ofPID: pid), now != tracked {
             fallbackFrame = now
@@ -885,7 +896,12 @@ final class SpotlightController {
         switch config.exclusionMode {
         case .single:
             let frames = exclusionFrame(pid: frontmostPID, element: windowElement).map { [$0] } ?? []
-            return overlays.map { _ in frames }
+            // A screen with a full-screen window is never dimmed, whichever
+            // window is focused and wherever the bright window is.
+            let covered = fullScreenCoveredScreens()
+            return overlays.enumerated().map { index, _ in
+                index < NSScreen.screens.count && covered.contains(index) ? [NSScreen.screens[index].frame] : frames
+            }
         case .perMonitor:
             var result = overlays.map { _ in [CGRect]() }
             for (index, frame) in perMonitorFrames() where index < result.count {
@@ -1011,7 +1027,9 @@ final class SpotlightController {
             mode: config.browserChromeMode,
             fixedHeight: config.browserChromeHeight
         ) ?? []
-        return regions.filter { !isCoveredByWindowInFront($0, pid: pid, windowElement: windowElement) }
+        let visible = regions.filter { !isCoveredByWindowInFront($0, pid: pid, windowElement: windowElement) }
+        log.notice("tab-bar regions bundle=\(bundleID, privacy: .public) pid=\(pid, privacy: .public) found=\(regions.count, privacy: .public) visible=\(visible.count, privacy: .public)")
+        return visible
     }
 
     /// The strips float above every window, so a strip belonging to a window
