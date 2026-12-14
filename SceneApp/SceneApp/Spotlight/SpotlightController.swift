@@ -1042,7 +1042,7 @@ final class SpotlightController {
             if frame.width >= target.width - 4, frame.maxY >= target.maxY - 220 {
                 // Tabs + address bar only: the window can be taller (bookmark
                 // bar row, shadow) and the bookmark bar is usually hidden.
-                let height = min(frame.height, 84)
+                let height = min(frame.height, 92)
                 return CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
             }
         }
