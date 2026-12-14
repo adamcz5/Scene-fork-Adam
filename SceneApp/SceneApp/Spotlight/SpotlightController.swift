@@ -1010,13 +1010,15 @@ final class SpotlightController {
             mode: config.browserChromeMode,
             fixedHeight: config.browserChromeHeight
         ) ?? []
-        if regions.isEmpty, isFullScreen(windowElement),
+        let fullScreen = isFullScreen(windowElement)
+        if regions.isEmpty, fullScreen,
            let toolbar = Self.fullScreenToolbarFrame(pid: pid, windowElement: windowElement) {
             // macOS full screen: the browser hosts tabs + toolbar in a separate
             // window, so the main window's accessibility tree has no bar.
             log.notice("full-screen toolbar window used as strip frame=\(NSStringFromRect(toolbar), privacy: .public)")
             return [toolbar]
         }
+        if regions.isEmpty { log.notice("no strip: fullScreen=\(fullScreen, privacy: .public) pid=\(pid, privacy: .public)") }
         let visible = regions.filter { !isCoveredByWindowInFront($0, pid: pid, windowElement: windowElement) }
         log.notice("tab-bar regions bundle=\(bundleID, privacy: .public) pid=\(pid, privacy: .public) found=\(regions.count, privacy: .public) visible=\(visible.count, privacy: .public)")
         return visible
@@ -1037,7 +1039,12 @@ final class SpotlightController {
                   cg.height > 60, cg.height < 220
             else { continue }
             let frame = DisplayCoordinates.axToNS(cg)
-            if frame.width >= target.width - 4, frame.maxY >= target.maxY - 220 { return frame }
+            if frame.width >= target.width - 4, frame.maxY >= target.maxY - 220 {
+                // Tabs + address bar only: the window can be taller (bookmark
+                // bar row, shadow) and the bookmark bar is usually hidden.
+                let height = min(frame.height, 84)
+                return CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+            }
         }
         return nil
     }
