@@ -1010,9 +1010,36 @@ final class SpotlightController {
             mode: config.browserChromeMode,
             fixedHeight: config.browserChromeHeight
         ) ?? []
+        if regions.isEmpty, isFullScreen(windowElement),
+           let toolbar = Self.fullScreenToolbarFrame(pid: pid, windowElement: windowElement) {
+            // macOS full screen: the browser hosts tabs + toolbar in a separate
+            // window, so the main window's accessibility tree has no bar.
+            log.notice("full-screen toolbar window used as strip frame=\(NSStringFromRect(toolbar), privacy: .public)")
+            return [toolbar]
+        }
         let visible = regions.filter { !isCoveredByWindowInFront($0, pid: pid, windowElement: windowElement) }
         log.notice("tab-bar regions bundle=\(bundleID, privacy: .public) pid=\(pid, privacy: .public) found=\(regions.count, privacy: .public) visible=\(visible.count, privacy: .public)")
         return visible
+    }
+
+    /// The browser's own tab strip + toolbar window in macOS full screen: a
+    /// full-width, short, same-app window near the top of the main window.
+    private static func fullScreenToolbarFrame(pid: pid_t, windowElement: AXUIElement) -> CGRect? {
+        guard let axFrame = AXWindowLookup.axFrame(of: windowElement),
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        let target = DisplayCoordinates.axToNS(axFrame)
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                  let dict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cg = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  cg.height > 60, cg.height < 220
+            else { continue }
+            let frame = DisplayCoordinates.axToNS(cg)
+            if frame.width >= target.width - 4, frame.maxY >= target.maxY - 220 { return frame }
+        }
+        return nil
     }
 
     /// The strips float above every window, so a strip belonging to a window
