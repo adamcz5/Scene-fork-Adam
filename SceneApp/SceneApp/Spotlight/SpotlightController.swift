@@ -1039,6 +1039,11 @@ final class SpotlightController {
                   cg.height > 60, cg.height < 220
             else { continue }
             let frame = DisplayCoordinates.axToNS(cg)
+            // A hidden toolbar (video / HTML full screen) is parked off-screen
+            // or fully transparent; only a bar actually inside the window counts.
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+            let inside = frame.intersection(target)
+            guard !inside.isNull, inside.height >= frame.height - 4 else { continue }
             if frame.width >= target.width - 4, frame.maxY >= target.maxY - 220 {
                 // Tabs + address bar only: the window can be taller (bookmark
                 // bar row, shadow) and the bookmark bar is usually hidden.
