@@ -1004,19 +1004,23 @@ final class SpotlightController {
         // Idempotent; covers the case where the setting was switched on while
         // this browser was already frontmost.
         if BrowserChromeDetector.isCandidate(bundleID: bundleID) { BrowserChromeDetector.prepare(pid: pid) }
-        let regions = BrowserChromeDetector.chromeRegions(
+        var regions = BrowserChromeDetector.chromeRegions(
             windowElement: windowElement,
             bundleID: bundleID,
             mode: config.browserChromeMode,
             fixedHeight: config.browserChromeHeight
         ) ?? []
         let fullScreen = isFullScreen(windowElement)
-        if regions.isEmpty, fullScreen,
-           let toolbar = Self.fullScreenToolbarFrame(pid: pid, windowElement: windowElement) {
-            // macOS full screen: the browser hosts tabs + toolbar in a separate
-            // window, so the main window's accessibility tree has no bar.
-            log.notice("full-screen toolbar window used as strip frame=\(NSStringFromRect(toolbar), privacy: .public)")
-            return [toolbar]
+        if fullScreen {
+            // In full screen (macOS or video) the main window's accessibility
+            // tree is unreliable: a hidden toolbar stays in it, so the strip
+            // would be painted over the video. Only the browser's separate,
+            // actually visible toolbar window counts.
+            regions = []
+            if let toolbar = Self.fullScreenToolbarFrame(pid: pid, windowElement: windowElement) {
+                log.notice("full-screen toolbar window used as strip frame=\(NSStringFromRect(toolbar), privacy: .public)")
+                return [toolbar]
+            }
         }
         if regions.isEmpty { log.notice("no strip: fullScreen=\(fullScreen, privacy: .public) pid=\(pid, privacy: .public)") }
         let visible = regions.filter { !isCoveredByWindowInFront($0, pid: pid, windowElement: windowElement) }
